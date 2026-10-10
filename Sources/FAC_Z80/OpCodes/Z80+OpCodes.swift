@@ -62,5 +62,15 @@ extension Z80 {
             // Do not double-count; outer's lastOffset is from inner's pattern
         }
         postInstruction(t: t)
+        if let trace = controller.trace {
+            trace.record(
+                pc: lastFetchPC,
+                opcode: opCode,
+                nextPC: PC,
+                registers: TraceRegisters(af: AF, bc: BC, de: DE, hl: HL, ix: IX, iy: IY, sp: SP),
+                tStates: tStates,
+                frame: controller.frameCount
+            )
+        }
     }
 }

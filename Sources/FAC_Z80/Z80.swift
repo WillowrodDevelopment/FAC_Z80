@@ -339,6 +339,11 @@ open class Z80 {
     public private(set) var processTask: Task<Void, Never>?
 
     public func startProcess() {
+        // Stop any previous loop before starting a new one. A reboot/restart
+        // must never leave two process loops alive on the same CPU: the old
+        // loop would observe the new loop's `shouldProcess = true` and keep
+        // running, racing on CPU/memory state (wild-address crashes).
+        processTask?.cancel()
         processTask = Task {
             await process()
         }
@@ -524,6 +529,25 @@ public class Z80Controller {
     public var memoryMap: Z80MemoryMap? = nil
     public var storedMemoryMap: Z80MemoryMap? = nil
     public var cpuLog: Z80Log? = nil
+
+    /// Rolling instruction trace / code-smell recorder. Nil while tracing is off,
+    /// so the per-instruction cost is a single nil check.
+    public var trace: Z80TraceRecorder? = nil
+
+    public var traceEnabled: Bool { trace != nil }
+
+    /// Enables or disables the instruction trace recorder.
+    @discardableResult
+    public func setTraceEnabled(_ enabled: Bool, profile: Z80TraceProfile = .spectrum48K, configuration: Z80TraceRecorder.Configuration = .init()) -> Z80TraceRecorder? {
+        if enabled {
+            let recorder = Z80TraceRecorder(profile: profile, configuration: configuration)
+            trace = recorder
+            return recorder
+        } else {
+            trace = nil
+            return nil
+        }
+    }
     
     public var showingSettings = false
     

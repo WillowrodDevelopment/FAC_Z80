@@ -13,7 +13,7 @@ extension Z80 {
         shouldProcess = true
         await resetProcessor()
         await standard()
-        while shouldProcess {
+        while shouldProcess && !Task.isCancelled {
 
             if controller.processorSpeed == .paused || controller.isAppInBackground {
                 // Paused / backgrounded: show the static frame and idle at ~1 FPS.
