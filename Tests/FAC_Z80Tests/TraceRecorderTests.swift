@@ -160,6 +160,130 @@ final class TraceRecorderTests: XCTestCase {
         XCTAssertFalse(rec.recent(1)[0].smells.contains(.controlIntoData))
     }
 
+    // MARK: Stack tracking
+
+    func testCallAndRetReportStackDeltas() {
+        let (cpu, mem) = makeCPU([0xCD, 0x00, 0x80]) // CALL 0x8000
+        cpu.SP = 0x8000
+        mem.loadProgram([0xC9], at: 0x8000)          // RET
+        let rec = withRecorder { _ in run(cpu, 1); run(cpu, 1) }
+        let entries = rec.recent(2)
+        XCTAssertEqual(entries[0].kind, .call)
+        XCTAssertTrue(entries[0].changesStack)
+        XCTAssertEqual(entries[0].spDelta, -2)       // pushed a return
+        XCTAssertEqual(entries[1].kind, .ret)
+        XCTAssertEqual(entries[1].spDelta, 2)        // popped it
+    }
+
+    func testStackStatsTrackHighWaterAndDepth() {
+        let (cpu, _) = makeCPU([0xF5, 0xF5, 0xF5])   // three PUSH AF
+        cpu.SP = 0x8000
+        let rec = withRecorder { _ in run(cpu, 3) }
+        let stats = rec.stackStats()
+        XCTAssertEqual(stats.highWater, 0x8000)
+        XCTAssertEqual(stats.lowest, 0x7FFA)
+        XCTAssertEqual(stats.depth, 6)
+        XCTAssertEqual(stats.pushCount, 3)
+    }
+
+    func testExcessiveStackDepthSmell() {
+        var profile = Z80TraceProfile.spectrum48K
+        profile.stackDepthLimit = 4
+        let (cpu, _) = makeCPU([0xF5, 0xF5, 0xF5, 0xF5]) // four PUSH AF = 8 bytes
+        cpu.SP = 0x8000
+        let rec = withRecorder(profile: profile) { _ in run(cpu, 4) }
+        XCTAssertNotNil(rec.smellCounts[.excessiveStackDepth])
+        XCTAssertTrue(rec.recent(4).contains { $0.smells.contains(.excessiveStackDepth) })
+    }
+
+    func testStackChangeCallbackFiresForPushAndRet() {
+        let (cpu, mem) = makeCPU([0xCD, 0x00, 0x80])
+        cpu.SP = 0x8000
+        mem.loadProgram([0xC9], at: 0x8000)
+        var deltas: [Int] = []
+        withRecorder(configuration: .init(logStackChanges: true)) { r in
+            r.onStackChange = { deltas.append($0.spDelta) }
+            run(cpu, 1)   // CALL (push)
+            run(cpu, 1)   // RET (pop)
+            run(cpu, 1)   // NOP, no stack change
+        }
+        XCTAssertEqual(deltas, [-2, 2])
+    }
+
+    func testStackEventsFiltersToStackAffectingInstructions() {
+        // NOP, PUSH AF, NOP, NOP
+        let (cpu, _) = makeCPU([0x00, 0xF5, 0x00, 0x00])
+        cpu.SP = 0x8000
+        let rec = withRecorder { _ in run(cpu, 4) }
+        let events = rec.stackEvents(50)
+        XCTAssertEqual(events.count, 1)
+        XCTAssertEqual(events[0].pc, 0x0001)
+        XCTAssertEqual(events[0].spDelta, -2)
+    }
+
+    func testStackRelocationSmell() {
+        let (cpu, _) = makeCPU([0x31, 0x00, 0x90]) // LD SP,0x9000
+        cpu.SP = 0x8000
+        let rec = withRecorder(profile: .spectrum48K) { _ in run(cpu, 1) }
+        let e = rec.recent(1)[0]
+        XCTAssertTrue(e.smells.contains(.stackRelocated))
+        XCTAssertEqual(e.registers.sp, 0x9000)
+    }
+
+    func testNormalPushIsNotStackRelocation() {
+        let (cpu, _) = makeCPU([0xF5]) // PUSH AF
+        cpu.SP = 0x8000
+        let rec = withRecorder(profile: .spectrum48K) { _ in run(cpu, 1) }
+        XCTAssertFalse(rec.recent(1)[0].smells.contains(.stackRelocated))
+    }
+
+    func testStackOverflowIntoScreenFiresHaltOnce() {
+        // SP starts just above the Spectrum screen (0x4000-0x5BFF); each PUSH
+        // moves it 2 bytes deeper into screen RAM.
+        let (cpu, _) = makeCPU([0xF5, 0xF5, 0xF5]) // three PUSH AF
+        cpu.SP = 0x5C00
+        var halts: [UInt16] = []
+        withRecorder(profile: .spectrum48K) { r in
+            r.onStackHalt = { halts.append($0.registers.sp) }
+            run(cpu, 1)   // SP 0x5BFE → first byte entered screen RAM: halt
+            run(cpu, 1)   // SP 0x5BFC → still inside: no repeat
+            run(cpu, 1)   // SP 0x5BFA → still inside: no repeat
+        }
+        XCTAssertEqual(halts, [0x5BFE])
+    }
+
+    func testNoStackHaltWhenSPStaysOutsideScreen() {
+        let (cpu, _) = makeCPU([0xF5])
+        cpu.SP = 0x8000
+        var halts = 0
+        withRecorder(profile: .spectrum48K) { r in
+            r.onStackHalt = { _ in halts += 1 }
+            run(cpu, 1)
+        }
+        XCTAssertEqual(halts, 0)
+    }
+
+    func testStackHaltDisabledByConfiguration() {
+        let (cpu, _) = makeCPU([0xF5])
+        cpu.SP = 0x5C00
+        var halts = 0
+        withRecorder(profile: .spectrum48K, configuration: .init(haltOnStackInScreenRange: false)) { r in
+            r.onStackHalt = { _ in halts += 1 }
+            run(cpu, 1)
+        }
+        XCTAssertEqual(halts, 0)
+    }
+
+    func testDeepestStackContextSnapshotsCallChain() {
+        let (cpu, _) = makeCPU([0xF5, 0xF5, 0xF5, 0xF5]) // four PUSH AF = 8 bytes deep
+        cpu.SP = 0x8000
+        let rec = withRecorder { _ in run(cpu, 4) }
+        let deepest = rec.deepestStackContext()
+        XCTAssertEqual(deepest.depth, 8)
+        XCTAssertEqual(deepest.entries.last?.registers.sp, 0x7FF8)
+        XCTAssertTrue(deepest.entries.contains { $0.changesStack })
+    }
+
     // MARK: Ring buffer / bookkeeping
 
     func testRecentReturnsInChronologicalOrder() {

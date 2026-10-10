@@ -46,6 +46,7 @@ extension Z80 {
         instructionLastOffset = 0
         instructionAccessIndex = 0
         currentInstructionPattern = nil
+        let spBefore = SP
         let opCode = next()
         // Post-fetch hook: fires after the opcode byte was read (the M1
         // cycle), before the instruction executes — used e.g. by the divMMC
@@ -68,6 +69,7 @@ extension Z80 {
                 opcode: opCode,
                 nextPC: PC,
                 registers: TraceRegisters(af: AF, bc: BC, de: DE, hl: HL, ix: IX, iy: IY, sp: SP),
+                previousSP: spBefore,
                 tStates: tStates,
                 frame: controller.frameCount
             )
