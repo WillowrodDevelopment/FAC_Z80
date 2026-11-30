@@ -573,7 +573,14 @@ public class Z80Controller {
     public var frameCount = 0
     
     func setJumpMapActive() {
-        memoryMap = Z80MemoryMap()
+        // Resume a stopped map so pressing the button again continues the same
+        // capture instead of silently starting an empty one.
+        if let stored = storedMemoryMap {
+            memoryMap = stored
+            storedMemoryMap = nil
+        } else {
+            memoryMap = Z80MemoryMap()
+        }
     }
     
     func setJumpMapInactive() {
@@ -582,10 +589,30 @@ public class Z80Controller {
     }
     
     public func toggleJumpMap() {
-        if let memoryMap {
+        if memoryMap != nil {
             setJumpMapInactive()
         } else {
             setJumpMapActive()
+        }
+    }
+
+    /// True while a jump map is being recorded or has been stopped and stored.
+    public var hasJumpMap: Bool { memoryMap != nil || storedMemoryMap != nil }
+
+    /// Clears the jump map being recorded and any stopped copy: jump entries,
+    /// 8/16-bit data maps, graphics sources and the PC trace.
+    public func clearJumpMap() {
+        for map in [memoryMap, storedMemoryMap].compactMap({ $0 }) {
+            map.clearJumpMap()
+            map.clear8BitData()
+            map.clear16BitData()
+            map.clearGraphicsSources()
+            map.clearPCTrace()
+        }
+        // A stopped map is dropped entirely; an active one keeps recording into
+        // the now-empty map.
+        if memoryMap == nil {
+            storedMemoryMap = nil
         }
     }
 }

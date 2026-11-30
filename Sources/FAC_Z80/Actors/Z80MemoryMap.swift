@@ -150,6 +150,10 @@ public final class Z80MemoryMap: @unchecked Sendable {
     public func clearJumpMap() {
         jumpMap.removeAll()
     }
+
+    public func clearPCTrace() {
+        pcTrace.removeAll()
+    }
 }
 
 public struct MemoryLocation: Hashable {
