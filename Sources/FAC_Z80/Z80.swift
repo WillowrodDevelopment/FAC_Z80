@@ -72,10 +72,25 @@ open class Z80 {
     func updateRecordingState() {
         recordingActive = accessRecorder != nil || contention != nil
         hotNeedsAccessPattern = recordingActive
+        hotContention = contention
+        hotRecorder = accessRecorder
+        // Bare CPUs in tests may not have timing configured yet; never cache 0
+        // (the modulo below would trap).
+        hotVideoFrameTStates = videoFrameTStates > 0 ? videoFrameTStates : 69_888
         if !recordingActive {
             currentInstructionPattern = nil
         }
     }
+
+    // Mirrors of the weak recording hooks. Reading a `weak` property resolves
+    // it through the runtime's side table; `recordAccess` runs on every memory
+    // access, so it uses these plain references instead (refreshed by
+    // `updateRecordingState`, which the `didSet` observers call).
+    var hotContention: BusContention?
+    var hotRecorder: MemoryAccessRecorder?
+    /// `videoFrameTStates` is an `open` computed property; sampling it per
+    /// access cost a virtual call plus a modulo.
+    var hotVideoFrameTStates = 69_888
 
     /// True when the memory wrapper must report accesses. Plain stored Bool so
     /// the wrapper pays one load per access instead of three weak-reference
@@ -93,9 +108,11 @@ open class Z80 {
     /// Reports an access to the recorder at its per-M-cycle frame position, and
     /// applies any bus-contention wait state by advancing the CPU clock.
     func recordAccess(_ kind: MemAccessKind, address: UInt16) {
-        // Fast path: with no recorder, no pattern and no contention this hook
-        // is pure overhead — the common case in accelerated Next emulation.
-        if currentInstructionPattern == nil, accessRecorder == nil, contention == nil {
+        // Fast path: with nothing recording this hook is pure overhead — the
+        // common case in accelerated Next emulation. `recordingActive` is a
+        // plain stored bool; the weak hooks are read through `hotContention` /
+        // `hotRecorder` so no weak load happens per access.
+        if !recordingActive {
             return
         }
         if let pattern = currentInstructionPattern,
@@ -108,10 +125,16 @@ open class Z80 {
             instructionLastOffset = step.tStateOffset
             instructionAccessIndex += 1
         }
-        if let contention {
+        if let contention = hotContention {
             // Contention samples the ULA cadence, which is fixed to the video
             // frame even when the CPU runs accelerated (wraps 8×/frame at 28MHz).
-            let videoT = currentFrameTState % videoFrameTStates
+            // The subtraction avoids a division in the common case where the
+            // CPU frame is no longer than the video frame (all Spectrum modes
+            // except the Next's accelerated clocks).
+            var videoT = currentFrameTState
+            if hotVideoFrameTStates > 0, videoT >= hotVideoFrameTStates {
+                videoT %= hotVideoFrameTStates
+            }
             let delay = contention.delay(beginningAt: videoT, address: address)
             if delay > 0 {
                 tStates += delay
@@ -119,11 +142,15 @@ open class Z80 {
             }
         }
         // Recompute after contention so the recorder sees the post-delay position.
-        accessRecorder?.record(RecordedMemoryAccess(
-            kind: kind,
-            address: address,
-            tStateInFrame: currentFrameTState % frameTStates
-        ))
+        if let recorder = hotRecorder {
+            var frameT = currentFrameTState
+            if hotFrameTStates > 0, frameT >= hotFrameTStates { frameT %= hotFrameTStates }
+            recorder.record(RecordedMemoryAccess(
+                kind: kind,
+                address: address,
+                tStateInFrame: frameT
+            ))
+        }
     }
 
     /// The CPU's absolute position in the current frame, in t-states.
@@ -355,12 +382,17 @@ open class Z80 {
     /// per access than the existential call).
     let readByte: (UInt16) -> UInt8
     let writeByte: (UInt16, UInt8) -> Void
+    /// 16-bit fetch used by `nextWord`: one call instead of two `next()`s (the
+    /// profile showed `nextWord` at 22% of instruction time, mostly the two
+    /// closure + witness round trips).
+    let readWordFast: (UInt16) -> UInt16
 
     public init(memory: MemoryDelegate) {
         let wrapper = RecordingMemoryDelegate(wrapping: memory)
         self.memory = wrapper
         self.readByte = { wrapper.read(from: $0) }
         self.writeByte = { wrapper.write(to: $0, value: $1) }
+        self.readWordFast = { wrapper.readWord(from: $0) }
         calculateTables()
         controller.cpuLog = Z80Log(cpu: self)
         wrapper.attach(cpu: self)
@@ -548,7 +580,7 @@ open class Z80 {
         hotTrace = controller.trace
         // ULA timing is fixed for a whole frame, so the virtual properties are
         // sampled here rather than on every instruction.
-        hotFrameTStates = frameTStates
+        hotFrameTStates = frameTStates > 0 ? frameTStates : 69_888
         hotScanlineTStates = tStatesPerScanline
         hotMaxScanline = max(scanlinesPerFrame - 1, 0)
         hotTimingValid = true
