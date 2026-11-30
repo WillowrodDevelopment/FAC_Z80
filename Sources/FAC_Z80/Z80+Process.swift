@@ -22,9 +22,11 @@ extension Z80 {
             refreshHotState()
 
             if hotSpeed == .paused || controller.isAppInBackground {
-                // Paused / backgrounded: show the static frame and idle at ~1 FPS.
-                // No display() call — the last rendered frame stays on screen.
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                // Paused / backgrounded: show the static frame and idle. No
+                // display() call — the last rendered frame stays on screen.
+                // The sleep is deliberately short: a one-second sleep made
+                // resuming take up to a second, during which input was dropped.
+                try? await Task.sleep(nanoseconds: 20_000_000)
                 continue
             }
 
