@@ -12,7 +12,7 @@ extension Z80 {
     
     func next() -> UInt8 {
         let oPC = PC
-        let opcode = memory.read(from: PC)
+        let opcode = readByte(PC)
 //        if stack.count >= 50 {
 //            stack.removeFirst()
 //        }
@@ -117,6 +117,7 @@ extension Z80 {
         intServicedThisFrame = false
         nmiRequested = false
         lastScanline = 0
+        hotTimingValid = false
         instructionBaseTStates = 0
         instructionDelay = 0
         instructionLastOffset = 0

@@ -7,7 +7,11 @@
 
 import Foundation
 
-public protocol MemoryDelegate {
+/// Every conformer is a reference type, so the protocol is class-bound: the
+/// CPU holds its memory as an existential and calls it two to four times per
+/// instruction, and a non-class-bound existential costs a retain/release of
+/// its storage on every call.
+public protocol MemoryDelegate: AnyObject {
     func write(to: UInt16, value: UInt8)
     func read(from: UInt16) -> UInt8
     func writeWord(to: UInt16, value: UInt16)

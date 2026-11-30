@@ -51,7 +51,11 @@ public struct RecordedMemoryAccess: Sendable {
 /// during init).
 final class RecordingMemoryDelegate: MemoryDelegate {
     private let wrapped: MemoryDelegate
-    private weak var cpu: Z80?
+    /// `unowned(unsafe)`: the wrapper is owned by the CPU and never outlives
+    /// it, so the runtime check is not needed. It used to be a weak reference,
+    /// which cost a side-table lock on *every* memory access — one of the
+    /// largest single costs in the emulation loop.
+    private unowned(unsafe) var cpu: Z80!
 
     init(wrapping wrapped: MemoryDelegate) {
         self.wrapped = wrapped
@@ -62,21 +66,21 @@ final class RecordingMemoryDelegate: MemoryDelegate {
     }
 
     func write(to address: UInt16, value: UInt8) {
-        if cpu?.needsAccessRecording == true {
+        if cpu.recordingActive {
             cpu?.recordAccess(.write, address: address)
         }
         wrapped.write(to: address, value: value)
     }
 
     func read(from address: UInt16) -> UInt8 {
-        if cpu?.needsAccessRecording == true {
+        if cpu.recordingActive {
             cpu?.recordAccess(.read, address: address)
         }
         return wrapped.read(from: address)
     }
 
     func writeWord(to address: UInt16, value: UInt16) {
-        if cpu?.needsAccessRecording == true {
+        if cpu.recordingActive {
             cpu?.recordAccess(.write, address: address)
             cpu?.recordAccess(.write, address: address &+ 1)
         }
@@ -84,7 +88,7 @@ final class RecordingMemoryDelegate: MemoryDelegate {
     }
 
     func readWord(from address: UInt16) -> UInt16 {
-        if cpu?.needsAccessRecording == true {
+        if cpu.recordingActive {
             cpu?.recordAccess(.read, address: address)
             cpu?.recordAccess(.read, address: address &+ 1)
         }

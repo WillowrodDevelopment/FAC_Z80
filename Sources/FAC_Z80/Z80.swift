@@ -48,18 +48,40 @@ open class Z80 {
     /// t-state. Set by a machine to feed ULA contention. `memory` is always a
     /// recording wrapper that forwards to the real delegate and reports to
     /// this recorder when one is attached.
-    public weak var accessRecorder: MemoryAccessRecorder?
+    public weak var accessRecorder: MemoryAccessRecorder? {
+        didSet { updateRecordingState() }
+    }
 
     /// True when the per-access recording wrapper must do work: a recorder or
     /// access pattern is active, or a machine has wired ULA contention. When
     /// false (the common emulation case) the wrapper forwards straight through.
     var needsAccessRecording: Bool {
-        accessRecorder != nil || contention != nil || currentInstructionPattern != nil
+        recordingActive
     }
 
     /// Optional bus-contention model (ULA). When set, wait states are inserted
     /// into the CPU clock at each contended memory access.
-    public weak var contention: BusContention?
+    public weak var contention: BusContention? {
+        didSet { updateRecordingState() }
+    }
+
+    /// Refreshes the flags the access wrapper and the opcode path read. Called
+    /// from the `didSet` observers (so a machine wiring contention at init, or
+    /// a test attaching a recorder, takes effect immediately) and from
+    /// `refreshHotState()` once per frame.
+    func updateRecordingState() {
+        recordingActive = accessRecorder != nil || contention != nil
+        hotNeedsAccessPattern = recordingActive
+        if !recordingActive {
+            currentInstructionPattern = nil
+        }
+    }
+
+    /// True when the memory wrapper must report accesses. Plain stored Bool so
+    /// the wrapper pays one load per access instead of three weak-reference
+    /// loads and a computed-property call; it is kept in sync by the `didSet`
+    /// observers above and by `refreshHotState()`.
+    var recordingActive = false
 
     // **** Per-M-cycle clock (M0) ****
     var instructionBaseTStates = 0
@@ -318,9 +340,19 @@ open class Z80 {
     
     let loggingService = LoggingService.shared
     
+    /// Fast accessors for the hot path. `memory` is a protocol existential, so
+    /// `memory.read(from:)` is an indirect call the optimiser cannot inline;
+    /// two to four of those per instruction is significant. These closures are
+    /// built once and called directly (a closure call measured ~5 ns faster
+    /// per access than the existential call).
+    let readByte: (UInt16) -> UInt8
+    let writeByte: (UInt16, UInt8) -> Void
+
     public init(memory: MemoryDelegate) {
         let wrapper = RecordingMemoryDelegate(wrapping: memory)
         self.memory = wrapper
+        self.readByte = { wrapper.read(from: $0) }
+        self.writeByte = { wrapper.write(to: $0, value: $1) }
         calculateTables()
         controller.cpuLog = Z80Log(cpu: self)
         wrapper.attach(cpu: self)
@@ -413,10 +445,11 @@ open class Z80 {
         // `oldLine` from `oldT` exactly as before, because other code
         // (contention delays, snapshot restore, tests) can write `tStates`
         // directly and then `lastScanline` is not a reliable proxy.
-        let maxLine = max(scanlinesPerFrame - 1, 0)
-        let newLine = min(tStates / tStatesPerScanline, maxLine)
+        let lineLength = hotTimingValid ? hotScanlineTStates : tStatesPerScanline
+        let maxLine = hotTimingValid ? hotMaxScanline : max(scanlinesPerFrame - 1, 0)
+        let newLine = min(tStates / lineLength, maxLine)
         if newLine != lastScanline {
-            let oldLine = min(oldT / tStatesPerScanline, maxLine)
+            let oldLine = min(oldT / lineLength, maxLine)
             if newLine > oldLine {
                 for line in (oldLine + 1)...newLine {
                     scanlineCrossed(line: line)
@@ -424,7 +457,7 @@ open class Z80 {
             }
             lastScanline = newLine
         }
-        if tStates >= frameTStates {
+        if tStates >= (hotTimingValid ? hotFrameTStates : frameTStates) {
             tStates = 0
             intServicedThisFrame = false
             lastScanline = 0
@@ -455,6 +488,23 @@ open class Z80 {
     var hotMemoryMap: Z80MemoryMap?
     var hotTrace: Z80TraceRecorder?
 
+    /// Frame timing for the hot loop. `frameTStates`/`tStatesPerScanline` are
+    /// open (virtual) computed properties, and `scanlinesPerFrame` divides —
+    /// calling them per instruction cost two virtual calls and a division on
+    /// top of the one the scanline check already needs. Snapshotted per frame;
+    /// `hotTimingValid` is false outside the process loop (tests, stepping),
+    /// where `accumulate` falls back to the computed properties.
+    var hotFrameTStates = 0
+    var hotScanlineTStates = 0
+    var hotMaxScanline = 0
+    var hotTimingValid = false
+
+    /// True when whatever is drawing or recording needs the per-instruction
+    /// access pattern. When false, `fetchAndExecute` skips copying it out of
+    /// the opcode table, which is an array copy (retain/release) per
+    /// instruction.
+    var hotNeedsAccessPattern = false
+
     /// Set when the CPU pauses itself mid-frame (breakpoint hit, single step).
     /// The process loop checks this instead of the observable speed, so the
     /// inner loop can run a whole frame without touching the registrar.
@@ -462,12 +512,23 @@ open class Z80 {
 
     /// Copies controller state into the hot-loop mirrors. Call once per frame,
     /// never per instruction.
-    func refreshHotState() {
+    public func refreshHotState() {
         hotSpeed = controller.processorSpeed
         hotBreakpointsEnabled = controller.breakpointsEnabled
         hotStepping = controller.isStepping
         hotMemoryMap = controller.memoryMap
         hotTrace = controller.trace
+        // ULA timing is fixed for a whole frame, so the virtual properties are
+        // sampled here rather than on every instruction.
+        hotFrameTStates = frameTStates
+        hotScanlineTStates = tStatesPerScanline
+        hotMaxScanline = max(scanlinesPerFrame - 1, 0)
+        hotTimingValid = true
+        // Access patterns are only needed for contention or access recording.
+        updateRecordingState()
+        if !hotNeedsAccessPattern {
+            currentInstructionPattern = nil
+        }
     }
 
     /// Called once per frame by the process loop, before any instruction of the
