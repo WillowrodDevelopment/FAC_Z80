@@ -146,13 +146,13 @@ extension Z80 {
             PC = value
         case .SP:
              SP = value
-            controller.memoryMap?.recordStack(value)
+            hotMemoryMap?.recordStack(value)
         case .IX:
              IX = value
-            controller.memoryMap?.recordIxy(value)
+            hotMemoryMap?.recordIxy(value)
         case .IY:
              IY = value
-            controller.memoryMap?.recordIxy(value)
+            hotMemoryMap?.recordIxy(value)
         case .SPARE:
              SPARE16 = value
         }

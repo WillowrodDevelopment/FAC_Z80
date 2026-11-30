@@ -227,7 +227,10 @@ open class Z80 {
     /// never re-fire until the program re-enables interrupts.
     func serviceInterrupts() {
         checkNMI()
-        if controller.processorSpeed == .paused { return }
+        // `pauseRequested` is a plain stored property set by the CPU itself
+        // (breakpoint, single step). Reading `controller.processorSpeed` here
+        // cost an Observation registrar lookup on every instruction.
+        if pauseRequested { return }
         guard !intServicedThisFrame else { return }
         if eiDeferred {
             // The instruction after EI completes without interruption.
@@ -404,13 +407,20 @@ open class Z80 {
         tStates += t
         let bit7 = R & 0x80
         R = ((R &+ UInt8(m)) & 0x7F) | bit7
-        let newLine = min(tStates / tStatesPerScanline, max(scanlinesPerFrame - 1, 0))
-        let oldLine = oldT / tStatesPerScanline
-        // Forward crossings only: a frame wrap (newLine < oldLine) resets the
-        // scanline counter below rather than reporting phantom lines.
-        if newLine > oldLine {
-            for line in (oldLine + 1)...newLine {
-                scanlineCrossed(line: line)
+        // Scanline crossings. `lastScanline` normally already holds the line
+        // for `oldT`, so the common (non-crossing) case costs one division
+        // instead of two. When the line actually changes we recompute
+        // `oldLine` from `oldT` exactly as before, because other code
+        // (contention delays, snapshot restore, tests) can write `tStates`
+        // directly and then `lastScanline` is not a reliable proxy.
+        let maxLine = max(scanlinesPerFrame - 1, 0)
+        let newLine = min(tStates / tStatesPerScanline, maxLine)
+        if newLine != lastScanline {
+            let oldLine = min(oldT / tStatesPerScanline, maxLine)
+            if newLine > oldLine {
+                for line in (oldLine + 1)...newLine {
+                    scanlineCrossed(line: line)
+                }
             }
             lastScanline = newLine
         }
@@ -420,12 +430,51 @@ open class Z80 {
             lastScanline = 0
             frameBoundaryHit = true
         }
-        if controller.memoryMap != nil {
-            controller.memoryMap?.recordPC(PC)
+        // Per-instruction PC recording is a disassembly feature, not a CPU
+        // feature. `hotMemoryMap` mirrors `controller.memoryMap` once per
+        // frame, so this stays a plain nil check in the hot loop.
+        if hotMemoryMap != nil {
+            hotMemoryMap?.recordPC(PC)
         }
     }
 
     var frameBoundaryHit = false
+
+    // MARK: - Hot-loop state cache
+
+    // Reading an `@Observable` property goes through the Observation registrar
+    // (a lock and an access-set lookup). The emulation loop used to do that ten
+    // times per instruction — by far the largest cost in turbo mode. Everything
+    // below is copied from `Z80Controller` once per frame by `process()`, and
+    // the CPU reads only these plain stored properties while it is running.
+    // Consequence: a change made in the UI (pause, breakpoint, jump-map toggle)
+    // takes effect at the next frame boundary, i.e. within one frame.
+    var hotSpeed: Z80ProcessorSpeed = .standard
+    var hotBreakpointsEnabled = false
+    var hotStepping = false
+    var hotMemoryMap: Z80MemoryMap?
+    var hotTrace: Z80TraceRecorder?
+
+    /// Set when the CPU pauses itself mid-frame (breakpoint hit, single step).
+    /// The process loop checks this instead of the observable speed, so the
+    /// inner loop can run a whole frame without touching the registrar.
+    var pauseRequested = false
+
+    /// Copies controller state into the hot-loop mirrors. Call once per frame,
+    /// never per instruction.
+    func refreshHotState() {
+        hotSpeed = controller.processorSpeed
+        hotBreakpointsEnabled = controller.breakpointsEnabled
+        hotStepping = controller.isStepping
+        hotMemoryMap = controller.memoryMap
+        hotTrace = controller.trace
+    }
+
+    /// Called once per frame by the process loop, before any instruction of the
+    /// frame executes. Machines override this to snapshot per-frame flags that
+    /// would otherwise be read (from `@Observable` state) on every instruction.
+    open func frameWillStart() {
+    }
 
     /// Called once after each instruction's cycles are accumulated. Overridable so a
     /// computer can perform per-instruction work (border tracking, tape feeding)
@@ -442,12 +491,16 @@ open class Z80 {
         }
     }
     
+    /// Called once per frame by the process loop, before the frame's
+    /// instructions execute. Formerly called once per instruction (as were
+    /// `postProcess` and the two hooks in the 6502 core); anything that needs
+    /// per-instruction granularity belongs in `postInstruction(t:)`, which is
+    /// synchronous and already called from the opcode path.
     open func preProcess() async {
-//        if PC >= 0xF66C && PC <= 0xF68E {
-//            loggingService.log("Reading: \(PC.hex())")
-//        }
     }
-    
+
+    /// Called once per frame by the process loop, after the frame's
+    /// instructions have executed and been rendered.
     open func postProcess() async {
         
     }

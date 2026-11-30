@@ -28,9 +28,12 @@ extension Z80 {
             return
         }
         lastFetchPC = PC
-        if controller.breakpointsEnabled, !controller.isStepping, controller.containsBreakpoint(PC) {
+        // Hot-loop mirrors of controller state (see refreshHotState()): these
+        // were four @Observable reads per instruction.
+        if hotBreakpointsEnabled, !hotStepping, controller.containsBreakpoint(PC) {
             controller.breakpointHit = PC
             controller.processorSpeed = .paused
+            pauseRequested = true
             return
         }
         // M1 pre-fetch hook: lets a machine observe/react to opcode fetches
@@ -63,7 +66,7 @@ extension Z80 {
             // Do not double-count; outer's lastOffset is from inner's pattern
         }
         postInstruction(t: t)
-        if let trace = controller.trace {
+        if let trace = hotTrace {
             trace.record(
                 pc: lastFetchPC,
                 opcode: opCode,

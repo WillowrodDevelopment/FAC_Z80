@@ -112,9 +112,10 @@ extension Z80 {
             return
         }
         lastFetchPC = PC
-        if controller.breakpointsEnabled, !controller.isStepping, controller.containsBreakpoint(PC) {
+        if hotBreakpointsEnabled, !hotStepping, controller.containsBreakpoint(PC) {
             controller.breakpointHit = PC
             controller.processorSpeed = .paused
+            pauseRequested = true
             return
         }
 

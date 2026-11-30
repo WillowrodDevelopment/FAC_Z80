@@ -8,6 +8,10 @@ final class TraceRecorderTests: XCTestCase {
         mem.loadProgram(program, at: addr)
         let cpu = Z80(memory: mem)
         cpu.PC = addr
+        // Tests drive fetchAndExecute() directly rather than through
+        // process(), so the per-frame hot-state mirrors must be refreshed here.
+        cpu.refreshHotState()
+        cpuRegistry.append(cpu)
         return (cpu, mem)
     }
 
@@ -21,6 +25,8 @@ final class TraceRecorderTests: XCTestCase {
         let recorder = Z80TraceRecorder(profile: profile, configuration: configuration)
         Z80Controller.shared.trace = recorder
         defer { Z80Controller.shared.trace = nil }
+        // Publish the recorder into the CPU's hot-state mirrors (see makeCPU).
+        for cpu in cpuRegistry { cpu.refreshHotState() }
         body(recorder)
         return recorder
     }
@@ -28,6 +34,10 @@ final class TraceRecorderTests: XCTestCase {
     private func run(_ cpu: Z80, _ count: Int) {
         for _ in 0..<count { cpu.fetchAndExecute() }
     }
+
+    /// CPUs created by makeCPU in the current test, so withRecorder can refresh
+    /// their hot-state mirrors after installing a recorder.
+    private var cpuRegistry: [Z80] = []
 
     // MARK: Classification
 

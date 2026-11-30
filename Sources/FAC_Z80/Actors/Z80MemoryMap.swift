@@ -43,8 +43,12 @@ public final class Z80MemoryMap: @unchecked Sendable {
     public func recordPC(_ jump: UInt16) {
         //if jump > 0x5800 {
             pcTrace.append(jump)
-            while pcTrace.count > 10000 {
-                _ = pcTrace.removeFirst()
+            // Drop in chunks rather than removeFirst() per entry: once the
+            // buffer filled, removeFirst() was an O(10,000) memmove on every
+            // single instruction (disassembly mode only, but it made running
+            // with a jump map open unusably slow).
+            if pcTrace.count > 20_000 {
+                pcTrace.removeFirst(10_000)
             }
         //}
     }

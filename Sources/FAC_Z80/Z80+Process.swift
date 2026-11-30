@@ -15,22 +15,44 @@ extension Z80 {
         await standard()
         while shouldProcess && !Task.isCancelled {
 
-            if controller.processorSpeed == .paused || controller.isAppInBackground {
+            // ---- Once per frame: the only place this loop reads @Observable
+            // controller state. Each of those reads is a registrar lookup, and
+            // the loop used to do roughly ten of them per *instruction*; that
+            // was the dominant cost in turbo mode.
+            refreshHotState()
+
+            if hotSpeed == .paused || controller.isAppInBackground {
                 // Paused / backgrounded: show the static frame and idle at ~1 FPS.
                 // No display() call — the last rendered frame stays on screen.
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-            } else {
-                await preProcess()
+                continue
+            }
+
+            pauseRequested = false
+            frameWillStart()          // sync: refresh per-machine cached flags
+            await preProcess()        // frame-level hook
+
+            // ---- Inner loop: one whole frame of instructions with no awaits
+            // and no observable reads. `fetchAndExecute` and `serviceInterrupts`
+            // read only plain stored properties. The loop yields early when the
+            // CPU pauses itself (breakpoint / single step).
+            var watchdog = 0
+            while !frameBoundaryHit && !pauseRequested {
                 fetchAndExecute()
                 serviceInterrupts()
-                if frameBoundaryHit {
-                    frameBoundaryHit = false
-                    await fps()
-                    await render()
+                watchdog &+= 1
+                if watchdog == 1024 {
+                    watchdog = 0
+                    if !shouldProcess || Task.isCancelled { break }
                 }
-                await postProcess()
             }
-            
+
+            if frameBoundaryHit {
+                frameBoundaryHit = false
+                await fps()
+                await render()
+            }
+            await postProcess()       // frame-level hook
         }
 #if DEBUG
         print("Process complete")
@@ -99,6 +121,10 @@ extension Z80 {
     public func step() async {
         guard !controller.isStepping else { return }
         controller.isStepping = true
+        // The hot-loop mirrors are normally refreshed by process(); stepping
+        // happens outside that loop, so refresh them here or the breakpoint
+        // check would use stale values.
+        refreshHotState()
         fetchAndExecute()
         serviceInterrupts()
         if frameBoundaryHit {
