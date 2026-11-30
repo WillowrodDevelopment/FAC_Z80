@@ -28,6 +28,11 @@ extension Z80 {
                 continue
             }
 
+            // Frame number used to age deferred key releases: a release
+            // requested during frame N is applied after frame N completes, so
+            // the key is held for at least one full scan.
+            let frameNumber = controller.frameCount
+
             pauseRequested = false
             frameWillStart()          // sync: refresh per-machine cached flags
             await preProcess()        // frame-level hook
@@ -46,6 +51,8 @@ extension Z80 {
                     if !shouldProcess || Task.isCancelled { break }
                 }
             }
+
+            hardwarePorts.applyDeferredReleases(before: frameNumber)
 
             if frameBoundaryHit {
                 frameBoundaryHit = false

@@ -27,6 +27,10 @@ final class KeyScanProbeTests: XCTestCase {
     /// that guarantees the maskable interrupt fires once per frame.
     @discardableResult
     private func runFrame(_ cpu: Z80) -> Bool {
+        // Mirror the process loop: capture the frame number, execute, apply
+        // deferred key releases from earlier frames, then advance the counter
+        // (render() does that in the real loop).
+        let frameNumber = cpu.controller.frameCount
         var guardCount = 0
         while !cpu.frameBoundaryHit && guardCount < 2_000_000 {
             cpu.fetchAndExecute()
@@ -37,6 +41,8 @@ final class KeyScanProbeTests: XCTestCase {
         if !cpu.intServicedThisFrame && cpu.iff1 == 1 {
             cpu.serviceMaskableInterrupt()
         }
+        cpu.hardwarePorts.applyDeferredReleases(before: frameNumber)
+        cpu.controller.frameCount += 1
         cpu.refreshHotState()
         return guardCount < 2_000_000
     }
@@ -90,5 +96,35 @@ final class KeyScanProbeTests: XCTestCase {
             _ = tap
         }
         XCTAssertEqual(seen, 2, "only \(seen) of 2 taps were detected")
+    }
+}
+
+/// The failure mode being fixed: a host press and release delivered in the
+/// same runloop turn. The machine must still see the key down for a frame.
+final class KeyReleaseDeferralTests: XCTestCase {
+
+    func testTapDeliveredInOneTurnIsStillVisible() throws {
+        let romURL = URL(fileURLWithPath: "../Fake-A-Chip/Fake-A-Chip/Computers/Sinclair/Spectrum/ROMs/ZX48k.rom")
+        guard let data = try? Data(contentsOf: romURL) else { throw XCTSkip("ZX48k.rom not found") }
+        let mem = LoggingMemory()
+        mem.loadProgram([UInt8](data), at: 0x0000)
+        let cpu = Z80(memory: mem)
+        cpu.PC = 0x0000
+        cpu.SP = 0xFFFF
+        cpu.refreshHotState()
+
+        // Press then release immediately, as when the host delivers both
+        // events in one turn.
+        cpu.updatePort(port: 0xfd, bit: 0, set: true)
+        cpu.updatePort(port: 0xfd, bit: 0, set: false)
+
+        // The release must not have been applied yet.
+        XCTAssertEqual(cpu.performIn(port: 0xfe, map: 0xfd) & 0x01, 0,
+                       "release was applied before the machine could see the key down")
+
+        // A later frame boundary does release it.
+        cpu.hardwarePorts.applyDeferredReleases(before: cpu.controller.frameCount + 1)
+        XCTAssertEqual(cpu.performIn(port: 0xfe, map: 0xfd) & 0x01, 1,
+                       "key was never released")
     }
 }

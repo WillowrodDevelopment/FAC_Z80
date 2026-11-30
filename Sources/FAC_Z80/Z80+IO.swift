@@ -20,8 +20,18 @@ public extension Z80 {
         writePort(lower: port, upper: map, value: value)
     }
     
+    /// Applies a key state from the host. Presses take effect immediately;
+    /// releases are deferred to the next frame boundary (see
+    /// `HardwarePorts.applyDeferredReleases`) so that a press and release
+    /// delivered in the same runloop turn still produce a full frame in which
+    /// the emulated machine can see the key down.
     func updatePort(port: UInt8, bit: Int, set: Bool) {
-        hardwarePorts.updatePort(lower: port, bit: bit, set: set)
+        if set {
+            hardwarePorts.cancelDeferredRelease(lower: port, bit: bit)
+            hardwarePorts.updatePort(lower: port, bit: bit, set: true)
+        } else {
+            hardwarePorts.deferRelease(lower: port, bit: bit, frame: controller.frameCount)
+        }
     }
     
     func flipBitOnPort(port: UInt8, bit: Int) {

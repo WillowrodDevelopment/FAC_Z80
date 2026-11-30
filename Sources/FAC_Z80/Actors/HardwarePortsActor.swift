@@ -97,6 +97,48 @@ public final class HardwarePorts: @unchecked Sendable {
         }
     }
     
+    // MARK: - Deferred key releases
+
+    // A host key press and its release can be delivered to us in the same
+    // runloop turn (more likely the faster the emulator runs), leaving the
+    // emulated machine no frame in which the key is down — so the ROM's key
+    // scan never sees the tap. Releasing a frame late guarantees at least one
+    // full emulated frame with the key held, which is invisible to a player.
+
+    /// Pending releases, stamped with the frame during which they arrived.
+    private var deferredReleases: [(lower: UInt8, bit: Int, frame: Int)] = []
+
+    /// Schedules a key release for the next frame boundary. If the same key is
+    /// pressed again first, `cancelDeferredRelease` drops it.
+    func deferRelease(lower: UInt8, bit: Int, frame: Int) {
+        lock.lock()
+        deferredReleases.removeAll { $0.lower == lower && $0.bit == bit }
+        deferredReleases.append((lower, bit, frame))
+        lock.unlock()
+    }
+
+    /// Drops a pending release for a key that has just been pressed again.
+    func cancelDeferredRelease(lower: UInt8, bit: Int) {
+        lock.lock()
+        deferredReleases.removeAll { $0.lower == lower && $0.bit == bit }
+        lock.unlock()
+    }
+
+    /// Applies every release that arrived before `frame`. Called once per
+    /// frame, after the frame has executed, so the key was down for at least
+    /// one complete key scan.
+    func applyDeferredReleases(before frame: Int) {
+        lock.lock()
+        let ready = deferredReleases.filter { $0.frame < frame }
+        deferredReleases.removeAll { $0.frame < frame }
+        for release in ready {
+            let port: UInt16 = (UInt16(release.lower) << 8) | 0xFE
+            let value = (activeHardwarePorts[port] ?? 0xFF).set(bit: release.bit)
+            activeHardwarePorts[port] = value
+        }
+        lock.unlock()
+    }
+
     public func updatePort(lower: UInt8, bit: Int, set: Bool)  {
         let port: UInt16 = (UInt16(lower) << 8) | 0xFE
         lock.lock()
