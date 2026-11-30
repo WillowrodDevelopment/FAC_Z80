@@ -140,7 +140,6 @@ open class Z80 {
     var _F: UInt8 = 0x00
     
     public var fpsValue = 0
-    public var secondsValue = 0
     
     var displayTimer: Timer?
 
@@ -314,8 +313,17 @@ open class Z80 {
     // **** Hardware ****
     public var hardwarePorts = HardwarePorts()
     
+    /// Frames counted so far in the current (incomplete) second.
     var frames = 0
-    var startTime = Date().timeIntervalSince1970
+    /// Frames counted in each of the last `fpsWindowSeconds` completed seconds.
+    var recentSecondFrames: [Int] = []
+    /// Start of the second currently being counted.
+    var fpsSecondStart = Date().timeIntervalSince1970
+
+    /// The FPS figure is an average over this many seconds, so turbo numbers
+    /// settle instead of reporting whichever partial second a frame happened
+    /// to land in.
+    var fpsWindowSeconds = 10
 
 
     // **** Debug ****
@@ -384,20 +392,40 @@ open class Z80 {
         }
     }
     
+    /// Updates the FPS figure that the header displays.
+    ///
+    /// The number is the average over the last `fpsWindowSeconds` (10) completed
+    /// seconds, not the previous implementation's single partial second. That
+    /// matters in turbo: the old value was "frames since the last whole-second
+    /// boundary", so it jittered with wherever a frame landed and could not be
+    /// used to compare runs.
+    ///
+    /// Called once per emulated frame; when paused it clears the window so a
+    /// resumed machine does not report a stale average.
     open func fps() async {
-        
-        if controller.processorSpeed != .paused {
-            let seconds = Int(Date().timeIntervalSince1970 - startTime)
-            frames += 1
-            if seconds > secondsValue {
-                secondsValue = seconds
-                controller.lastSecondValue = frames// / seconds
-                frames = 0
-                
-            }
-        } else {
+        let now = Date().timeIntervalSince1970
+
+        guard controller.processorSpeed != .paused else {
+            frames = 0
+            recentSecondFrames.removeAll()
+            fpsSecondStart = now
             controller.lastSecondValue = 0
+            return
         }
+
+        frames += 1
+        // Only do the bookkeeping when a whole second has elapsed.
+        guard now - fpsSecondStart >= 1 else { return }
+
+        recentSecondFrames.append(frames)
+        if recentSecondFrames.count > fpsWindowSeconds {
+            recentSecondFrames.removeFirst(recentSecondFrames.count - fpsWindowSeconds)
+        }
+        frames = 0
+        fpsSecondStart = now
+
+        let total = recentSecondFrames.reduce(0, +)
+        controller.lastSecondValue = Int((Double(total) / Double(recentSecondFrames.count)).rounded())
     }
     
     open func display() async {
