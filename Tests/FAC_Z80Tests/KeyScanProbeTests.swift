@@ -123,8 +123,49 @@ final class KeyReleaseDeferralTests: XCTestCase {
                        "release was applied before the machine could see the key down")
 
         // A later frame boundary does release it.
-        cpu.hardwarePorts.applyDeferredReleases(before: cpu.controller.frameCount + 1)
+        cpu.hardwarePorts.applyDeferredReleases(before: cpu.controller.frameCount + Z80.minimumKeyFrames + 1)
         XCTAssertEqual(cpu.performIn(port: 0xfe, map: 0xfd) & 0x01, 1,
                        "key was never released")
+    }
+}
+
+/// A tap must last long enough for any game polling once per frame to see it,
+/// however unluckily the tap lands relative to the poll.
+final class MinimumKeyHoldTests: XCTestCase {
+    func testShortTapIsHeldForMinimumFrames() {
+        let mem = LoggingMemory()
+        let cpu = Z80(memory: mem)
+        cpu.refreshHotState()
+        let start = cpu.controller.frameCount
+
+        cpu.updatePort(port: 0xfd, bit: 0, set: true)
+        cpu.updatePort(port: 0xfd, bit: 0, set: false)   // tap in the same frame
+
+        func row() -> UInt8 { cpu.performIn(port: 0xfe, map: 0xfd) & 0x01 }
+        XCTAssertEqual(row(), 0, "key must be down immediately after the tap")
+
+        // Walk frames forward; the key must stay down for the whole minimum.
+        for f in start..<(start + Z80.minimumKeyFrames) {
+            cpu.hardwarePorts.applyDeferredReleases(before: f)
+            XCTAssertEqual(row(), 0, "released early at frame \(f)")
+        }
+        cpu.hardwarePorts.applyDeferredReleases(before: start + Z80.minimumKeyFrames + 1)
+        XCTAssertEqual(row(), 1, "key never released")
+    }
+
+    func testLongHoldIsReleasedWhenTheUserReleases() {
+        let mem = LoggingMemory()
+        let cpu = Z80(memory: mem)
+        cpu.refreshHotState()
+        let start = cpu.controller.frameCount
+
+        cpu.updatePort(port: 0xfd, bit: 0, set: true)
+        // Hold well past the minimum.
+        cpu.controller.frameCount += Z80.minimumKeyFrames + 10
+        cpu.updatePort(port: 0xfd, bit: 0, set: false)
+
+        cpu.hardwarePorts.applyDeferredReleases(before: cpu.controller.frameCount + 2)
+        XCTAssertEqual(cpu.performIn(port: 0xfe, map: 0xfd) & 0x01, 1,
+                       "a long hold should release on the next frame, not be extended")
     }
 }

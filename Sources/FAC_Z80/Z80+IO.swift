@@ -25,12 +25,24 @@ public extension Z80 {
     /// `HardwarePorts.applyDeferredReleases`) so that a press and release
     /// delivered in the same runloop turn still produce a full frame in which
     /// the emulated machine can see the key down.
+    /// A key tapped for less than this many emulated frames is held for this
+    /// many. Games sample the keyboard once per frame (and sometimes once per
+    /// redraw); a host tap can be as short as one frame, and then whether the
+    /// game sees it depends on where the tap lands relative to its poll.
+    /// Measured on Spellbound: the game polls every 21 ms and a host tap can
+    /// overlap as few as one poll. Three frames guarantees the tap spans
+    /// whole polls, including the ROM's new-key debounce, while staying short
+    /// enough that quick repeated taps still read as separate presses.
+    static let minimumKeyFrames = 3
+
     func updatePort(port: UInt8, bit: Int, set: Bool) {
         if set {
             hardwarePorts.cancelDeferredRelease(lower: port, bit: bit)
             hardwarePorts.updatePort(lower: port, bit: bit, set: true)
+            hardwarePorts.noteKeyDown(lower: port, bit: bit, frame: controller.frameCount)
         } else {
-            hardwarePorts.deferRelease(lower: port, bit: bit, frame: controller.frameCount)
+            hardwarePorts.deferRelease(lower: port, bit: bit, frame: controller.frameCount,
+                                       minimumFrames: Self.minimumKeyFrames)
         }
     }
     

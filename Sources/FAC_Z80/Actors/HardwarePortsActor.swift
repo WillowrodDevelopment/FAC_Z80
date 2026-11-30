@@ -106,14 +106,25 @@ public final class HardwarePorts: @unchecked Sendable {
     // full emulated frame with the key held, which is invisible to a player.
 
     /// Pending releases, stamped with the frame during which they arrived.
-    private var deferredReleases: [(lower: UInt8, bit: Int, frame: Int)] = []
+    private var deferredReleases: [(lower: UInt8, bit: Int, frame: Int, earliest: Int)] = []
+    /// Frame at which each key went down, so a release can be held for a
+    /// minimum number of frames.
+    private var keyDownFrames: [UInt16: Int] = [:]
 
     /// Schedules a key release for the next frame boundary. If the same key is
     /// pressed again first, `cancelDeferredRelease` drops it.
-    func deferRelease(lower: UInt8, bit: Int, frame: Int) {
+    func noteKeyDown(lower: UInt8, bit: Int, frame: Int) {
         lock.lock()
+        keyDownFrames[(UInt16(lower) << 8) | UInt16(bit)] = frame
+        lock.unlock()
+    }
+
+    func deferRelease(lower: UInt8, bit: Int, frame: Int, minimumFrames: Int) {
+        lock.lock()
+        let down = keyDownFrames[(UInt16(lower) << 8) | UInt16(bit)]
+        let earliest = max(frame, (down ?? frame) + minimumFrames)
         deferredReleases.removeAll { $0.lower == lower && $0.bit == bit }
-        deferredReleases.append((lower, bit, frame))
+        deferredReleases.append((lower, bit, frame, earliest))
         lock.unlock()
     }
 
@@ -129,8 +140,10 @@ public final class HardwarePorts: @unchecked Sendable {
     /// one complete key scan.
     func applyDeferredReleases(before frame: Int) {
         lock.lock()
-        let ready = deferredReleases.filter { $0.frame < frame }
-        deferredReleases.removeAll { $0.frame < frame }
+        // Apply once the frame has advanced past the release request *and*
+        // the key has been down for its minimum number of frames.
+        let ready = deferredReleases.filter { $0.frame < frame && $0.earliest <= frame }
+        deferredReleases.removeAll { $0.frame < frame && $0.earliest <= frame }
         for release in ready {
             let port: UInt16 = (UInt16(release.lower) << 8) | 0xFE
             let value = (activeHardwarePorts[port] ?? 0xFF).set(bit: release.bit)
