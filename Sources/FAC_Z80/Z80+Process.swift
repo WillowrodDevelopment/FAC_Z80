@@ -22,6 +22,7 @@ extension Z80 {
             refreshHotState()
 
             if hotSpeed == .paused || controller.isAppInBackground {
+                isStopped = true
                 // Paused / backgrounded: show the static frame and idle. No
                 // display() call — the last rendered frame stays on screen.
                 // The sleep is deliberately short: a one-second sleep made
@@ -29,6 +30,7 @@ extension Z80 {
                 try? await Task.sleep(nanoseconds: 20_000_000)
                 continue
             }
+            isStopped = false
 
             // Frame number used to age deferred key releases: a release
             // requested during frame N is applied after frame N completes, so
@@ -119,6 +121,21 @@ extension Z80 {
         controller.breakpointHit = nil
         controller.processorSpeed = .standard
     }
+    /// Waits until the process loop has actually stopped executing instructions.
+    /// `pause()` only sets a flag; the loop notices at the next frame boundary
+    /// (up to one frame) and then reflects it here. Returns false on timeout,
+    /// which means the machine is still running and the caller must not write
+    /// memory.
+    @discardableResult
+    public func waitUntilStopped(timeout: TimeInterval = 1.0) async -> Bool {
+        let deadline = Date().timeIntervalSince1970 + timeout
+        while !isStopped {
+            if Date().timeIntervalSince1970 > deadline { return false }
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+        return true
+    }
+
     public func pause() async {
 #if DEBUG
         print("paused")

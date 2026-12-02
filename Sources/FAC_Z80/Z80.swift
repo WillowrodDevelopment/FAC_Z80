@@ -565,6 +565,11 @@ open class Z80 {
     /// instruction.
     var hotNeedsAccessPattern = false
 
+    /// True while the process loop is idle (paused or app in background). Used
+    /// by callers that must not touch machine state until the CPU has actually
+    /// stopped, e.g. a binary injection.
+    public internal(set) var isStopped = false
+
     /// Set when the CPU pauses itself mid-frame (breakpoint hit, single step).
     /// The process loop checks this instead of the observable speed, so the
     /// inner loop can run a whole frame without touching the registrar.
