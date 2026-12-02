@@ -62,14 +62,6 @@ extension Z80 {
                 await render()
             }
             await postProcess()       // frame-level hook
-
-            // Give the executor a chance to run other work (host key events,
-            // SwiftUI updates, snapshot loads) between frames. The old loop
-            // had an `await` per instruction, which provided this implicitly;
-            // without it, a frame's worth of synchronous work can delay input
-            // tasks until both the press and the release are queued, which the
-            // emulated ROM then never sees as a key down.
-            await Task.yield()
         }
 #if DEBUG
         print("Process complete")
