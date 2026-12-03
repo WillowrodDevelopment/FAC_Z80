@@ -379,7 +379,8 @@ open class Z80 {
     /// closure + witness round trips).
     let readWordFast: (UInt16) -> UInt16
 
-    public init(memory: MemoryDelegate) {
+    public init(memory: MemoryDelegate, controller: Z80Control = Z80Controller.shared) {
+        self.controller = controller
         let wrapper = RecordingMemoryDelegate(wrapping: memory)
         self.memory = wrapper
         self.readByte = { wrapper.read(from: $0) }
@@ -390,7 +391,9 @@ open class Z80 {
         wrapper.attach(cpu: self)
     }
      
-    public let controller = Z80Controller.shared
+    /// Injected so two CPUs can coexist with independent run state and
+    /// breakpoints. Defaults to the app's shared controller.
+    public let controller: Z80Control
 
     /// The opcode dispatch tables for this CPU. Defaults to the reference
     /// (switch-equivalent) tables; used by the table-driven execution path
@@ -670,8 +673,26 @@ open class Z80 {
     
 }
 
+/// Everything the CPU needs from its controller: run state, breakpoints,
+/// observability hooks and the two counters the UI reads. The Z80 used to reach
+/// for `Z80Controller.shared` directly, which made a second CPU in a process
+/// impossible and forced tests to mutate global state (FAK-38 / LIB-01).
+public protocol Z80Control: AnyObject {
+    var processorSpeed: Z80ProcessorSpeed { get set }
+    var isAppInBackground: Bool { get set }
+    var memoryMap: Z80MemoryMap? { get set }
+    var cpuLog: Z80Log? { get set }
+    var trace: Z80TraceRecorder? { get set }
+    var breakpointHit: UInt16? { get set }
+    var isStepping: Bool { get set }
+    var breakpointsEnabled: Bool { get set }
+    var frameCount: Int { get set }
+    var lastSecondValue: Int { get set }
+    func containsBreakpoint(_ address: UInt16) -> Bool
+}
+
 @Observable
-public class Z80Controller {
+public class Z80Controller: Z80Control {
     public static let shared = Z80Controller()
     public var lastSecondValue: Int = 0
     
