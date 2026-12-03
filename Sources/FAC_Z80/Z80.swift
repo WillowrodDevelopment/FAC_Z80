@@ -340,17 +340,8 @@ open class Z80 {
     // **** Hardware ****
     public var hardwarePorts = HardwarePorts()
     
-    /// Frames counted so far in the current (incomplete) second.
-    var frames = 0
-    /// Frames counted in each of the last `fpsWindowSeconds` completed seconds.
-    var recentSecondFrames: [Int] = []
-    /// Start of the second currently being counted.
-    var fpsSecondStart = Date().timeIntervalSince1970
-
-    /// The FPS figure is an average over this many seconds, so turbo numbers
-    /// settle instead of reporting whichever partial second a frame happened
-    /// to land in.
-    var fpsWindowSeconds = 10
+    /// Rolling fps average, shared with the 6502 core (FAK-36 / LIB-04).
+    public var frameRateCounter = FrameRateCounter()
 
 
     // **** Debug ****
@@ -435,29 +426,14 @@ open class Z80 {
     /// Called once per emulated frame; when paused it clears the window so a
     /// resumed machine does not report a stale average.
     open func fps() async {
-        let now = Date().timeIntervalSince1970
-
         guard controller.processorSpeed != .paused else {
-            frames = 0
-            recentSecondFrames.removeAll()
-            fpsSecondStart = now
+            frameRateCounter.reset()
             controller.lastSecondValue = 0
             return
         }
-
-        frames += 1
-        // Only do the bookkeeping when a whole second has elapsed.
-        guard now - fpsSecondStart >= 1 else { return }
-
-        recentSecondFrames.append(frames)
-        if recentSecondFrames.count > fpsWindowSeconds {
-            recentSecondFrames.removeFirst(recentSecondFrames.count - fpsWindowSeconds)
+        if let value = frameRateCounter.tick() {
+            controller.lastSecondValue = value
         }
-        frames = 0
-        fpsSecondStart = now
-
-        let total = recentSecondFrames.reduce(0, +)
-        controller.lastSecondValue = Int((Double(total) / Double(recentSecondFrames.count)).rounded())
     }
     
     open func display() async {
