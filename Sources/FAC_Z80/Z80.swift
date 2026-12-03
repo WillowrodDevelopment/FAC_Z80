@@ -60,8 +60,9 @@ open class Z80 {
     }
 
     /// Optional bus-contention model (ULA). When set, wait states are inserted
-    /// into the CPU clock at each contended memory access.
-    public weak var contention: BusContention? {
+    /// into the CPU clock at each contended memory access. Strong: the model is
+    /// a value type (a machine's ULA), so there is nothing to cycle.
+    public var contention: BusContention? {
         didSet { updateRecordingState() }
     }
 

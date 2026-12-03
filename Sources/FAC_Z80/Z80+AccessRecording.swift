@@ -25,8 +25,9 @@ public protocol MemoryAccessRecorder: AnyObject {
 /// FAC_Z80 deliberately does NOT depend on FAC_ULA (the ULA is Spectrum-only),
 /// so the contention model is injected through this protocol. A machine (e.g.
 /// the app's ZXSpectrum) supplies a conformer backed by FAC_ULA's
-/// `MemoryContentionModel`.
-public protocol BusContention: AnyObject {
+/// `MemoryContentionModel`. The protocol is value-type friendly on purpose: the
+/// ULA's model is a struct and should conform directly rather than be wrapped.
+public protocol BusContention {
     /// Wait states the ULA inserts for a memory access to `address` whose
     /// memory cycle begins at absolute frame t-state `tStateInFrame`.
     func delay(beginningAt tStateInFrame: Int, address: UInt16) -> Int
