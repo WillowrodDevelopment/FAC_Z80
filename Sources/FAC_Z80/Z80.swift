@@ -315,7 +315,8 @@ open class Z80 {
     public var shouldProcess = false
 
     var frameCompleted = false
-    var frameStarted: TimeInterval = Date().timeIntervalSince1970
+    /// Deadline-based pacing; see FramePacer for why this is not a plain sleep.
+    var pacer = FramePacer(period: 0.02, now: Date().timeIntervalSince1970)
     var lastDisplayTime: TimeInterval = 0
     
     public var isInHaltState = false

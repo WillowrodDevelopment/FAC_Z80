@@ -73,13 +73,16 @@ extension Z80 {
     func render() async {
         controller.frameCount += 1
         if controller.processorSpeed != .paused {
-            let targetTime = frameStarted + (1.0 / Double(controller.processorSpeed.rawValue))
             let now = Date().timeIntervalSince1970
-            if targetTime > now {
-                let sleepNanos = UInt64((targetTime - now) * 1_000_000_000)
-                try? await Task.sleep(nanoseconds: sleepNanos)
+            if controller.processorSpeed == .unrestricted {
+                pacer.reset(now: now)       // run flat out; no pacing
+            } else {
+                pacer.setPeriod(1.0 / Double(controller.processorSpeed.rawValue), now: now)
+                let sleep = pacer.nextSleep(now: now)
+                if sleep > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(sleep * 1_000_000_000))
+                }
             }
-            frameStarted = Date().timeIntervalSince1970
             frameCompleted = false
         }
         // In unrestricted mode the CPU runs flat out: display is throttled to
