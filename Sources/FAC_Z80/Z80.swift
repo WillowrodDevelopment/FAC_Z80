@@ -272,8 +272,12 @@ open class Z80 {
     open var interruptEndTState: Int { 32 }
     /// Whether the maskable INT line is asserted at the current frame position.
     public var intAsserted: Bool {
-        tStates >= interruptStartTState && tStates < interruptEndTState
+        externalInterruptAsserted || (tStates >= interruptStartTState && tStates < interruptEndTState)
     }
+
+    /// An interrupt asserted from outside the machine's t-state window (the
+    /// `CPU` protocol). Cleared when the interrupt is taken.
+    public var externalInterruptAsserted = false
 
     /// Services a pending NMI, then the maskable INT. Called after every
     /// instruction. The maskable INT is serviced at most once per frame: it is
@@ -294,6 +298,7 @@ open class Z80 {
         }
         if intAsserted && iff1 == 1 {
             intServicedThisFrame = true
+            externalInterruptAsserted = false
             serviceMaskableInterrupt()
         }
     }

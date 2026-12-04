@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import FAC_Common
 
 public extension Z80 {
     func performIn(port: UInt8, map: UInt8? = nil) -> UInt8 {
@@ -56,5 +57,40 @@ public extension Z80 {
     
     func writeSinglePort(port: UInt8, value: UInt8) {
         hardwarePorts.writeSinglePort(lower: port, value: value)
+    }
+}
+
+// MARK: - CPU (XCM-01)
+
+extension Z80: CPU {
+    /// The memory the CPU was built with; machines inject it at construction.
+    public var bus: CPUBus { memory }
+
+    public var programCounter: UInt16 {
+        get { PC }
+        set { PC = newValue }
+    }
+
+    public func reset() async {
+        await resetProcessor()
+    }
+
+    /// One instruction, plus the interrupt check that follows it in the frame
+    /// loop. Returns the t-states consumed.
+    @discardableResult
+    public func executeInstruction() async -> Int {
+        let before = tStates
+        fetchAndExecute()
+        serviceInterrupts()
+        return max(tStates - before, 0)
+    }
+
+    /// The maskable interrupt line the ULA drives.
+    public func assertIRQ() {
+        externalInterruptAsserted = true
+    }
+
+    public func assertNMI() {
+        requestNMI()
     }
 }
