@@ -21,24 +21,30 @@ open class Z80 {
     public var screenShadow = false
     public var is128k = false
     
-    /// Canonical (bank, address) for a 16-bit address, given the current paging state.
+    /// The address space this CPU's memory map lives in: flat 64K for the 48K,
+    /// 16K pages for the 128K (FAK-40 / LIB-08).
+    public var addressSpace: AddressSpace {
+        is128k ? .spectrum128K : .spectrum48K
+    }
+
+    /// Canonical address for a 16-bit address, given the current paging state.
     /// ROMs use negative bank numbers: -1 is ROM 0 and -2 is ROM 1.
-    /// For the 48k (is128k == false) the bank is always 0 and the address is unchanged.
-    public func canonicalBankAddress(for addr: UInt16) -> BankedAddress {
-        guard is128k else { return BankedAddress(bank: 0, address: addr) }
+    /// For the 48k (is128k == false) the address is flat and has no bank.
+    public func canonicalBankAddress(for addr: UInt16) -> Address {
+        guard is128k else { return Address(space: addressSpace.id, offset: addr) }
         let a = Int(addr)
         switch a {
         case ...0x3FFF:
             // Negative bank numbers identify ROMs and cannot collide with RAM bank 0.
-            return BankedAddress(bank: -(romSelected + 1), address: addr)
+            return Address(space: addressSpace.id, bank: -(romSelected + 1), offset: addr)
         case ...0x7FFF:
             let bank = screenShadow ? 7 : 5
-            return BankedAddress(bank: bank, address: addr)
+            return Address(space: addressSpace.id, bank: bank, offset: addr)
         case ...0xBFFF:
-            return BankedAddress(bank: 2, address: addr)
+            return Address(space: addressSpace.id, bank: 2, offset: addr)
         default:
             // Keep the address in the window where it was observed.
-            return BankedAddress(bank: ramSelected, address: addr)
+            return Address(space: addressSpace.id, bank: ramSelected, offset: addr)
         }
     }
     
