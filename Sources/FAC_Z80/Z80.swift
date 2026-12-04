@@ -706,7 +706,46 @@ public protocol Z80Control: AnyObject {
 @Observable
 public class Z80Controller: Z80Control {
     public static let shared = Z80Controller()
-    public var lastSecondValue: Int = 0
+
+    /// The raw counters are written by the emulation thread every frame. They
+    /// are deliberately not observable: publishing them at frame rate made
+    /// SwiftUI re-evaluate the header hundreds of times a second (CA-09).
+    @ObservationIgnored public var lastSecondValue: Int = 0
+    @ObservationIgnored public var frameCount: Int = 0
+
+    /// Copies of the counters, written on the main actor at `publishHz` (CA-09).
+    public private(set) var publishedFrameCount: Int = 0
+    public private(set) var publishedFPS: Int = 0
+
+    /// How often the UI sees the counters change. At most ten times a second.
+    public static let publishHz = 4
+
+    private var publisher: Task<Void, Never>?
+
+    /// Starts the main-actor publisher. Idempotent.
+    public func startPublishing() {
+        guard publisher == nil else { return }
+        let interval = UInt64(1_000_000_000 / Self.publishHz)
+        publisher = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: interval)
+                self?.publishCounters()
+            }
+        }
+    }
+
+    public func stopPublishing() {
+        publisher?.cancel()
+        publisher = nil
+    }
+
+    /// Copies the raw counters into their observable counterparts. Runs on the
+    /// main actor so no observable is written from the emulation thread.
+    @MainActor
+    public func publishCounters() {
+        publishedFrameCount = frameCount
+        publishedFPS = lastSecondValue
+    }
     
     // **** Speed Control ****
     public var processorSpeed: Z80ProcessorSpeed = .standard
@@ -759,7 +798,7 @@ public class Z80Controller: Z80Control {
         return breakpoints.contains(address)
     }
     
-    public var frameCount = 0
+
     
     func setJumpMapActive() {
         // Resume a stopped map so pressing the button again continues the same
