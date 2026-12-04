@@ -140,7 +140,9 @@ final class MinimumKeyHoldTests: XCTestCase {    func testShortTapIsHeldForMinim
         cpu.updatePort(port: 0xfd, bit: 0, set: true)
         cpu.updatePort(port: 0xfd, bit: 0, set: false)   // tap in the same frame
 
-        func row() -> UInt8 { cpu.performIn(port: 0xfe, map: 0xfd) & 0x01 }
+        // Observe the port without reading it: a keyboard read would tell the
+        // deferral that the machine had scanned the key (see ScannedKeyReleaseTests).
+        func row() -> UInt8 { cpu.hardwarePorts.getPort(port: 0xFDFE, defaultValue: 0xFF) & 0x01 }
         XCTAssertEqual(row(), 0, "key must be down immediately after the tap")
 
         // Walk frames forward; the key must stay down for the whole minimum.
@@ -208,5 +210,41 @@ final class RepeatedKeyTapTests: XCTestCase {
         }
         XCTAssertEqual(downs, 2, "two taps were merged into one press: \(samples)")
         XCTAssertTrue(samples.contains(1), "the key never came up: \(samples)")
+    }
+}
+
+/// Holding every key for the full minimum made fast typing sluggish: the
+/// previous letter was still down when the next arrived. A key only needs the
+/// hold until the machine has actually looked at it.
+final class ScannedKeyReleaseTests: XCTestCase {
+
+    func testKeyIsReleasedAsSoonAsItHasBeenScanned() {
+        let cpu = Z80(memory: LoggingMemory())
+        cpu.refreshHotState()
+        let start = cpu.controller.frameCount
+
+        cpu.updatePort(port: 0xfd, bit: 0, set: true)
+        cpu.updatePort(port: 0xfd, bit: 0, set: false)
+
+        // The machine reads the keyboard during the press frame.
+        _ = cpu.performIn(port: 0xfe, map: 0xfd)
+
+        // One frame later the key is gone; it does not sit out the full hold.
+        cpu.hardwarePorts.applyDeferredReleases(before: start + 1)
+        XCTAssertEqual(cpu.performIn(port: 0xfe, map: 0xfd) & 0x01, 1,
+                       "scanned key was still held after its first frame")
+    }
+
+    func testKeyIsHeldWhenTheMachineNeverReadsTheKeyboard() {
+        let cpu = Z80(memory: LoggingMemory())
+        cpu.refreshHotState()
+        let start = cpu.controller.frameCount
+
+        cpu.updatePort(port: 0xfd, bit: 0, set: true)
+        cpu.updatePort(port: 0xfd, bit: 0, set: false)
+
+        cpu.hardwarePorts.applyDeferredReleases(before: start + 1)
+        XCTAssertEqual(cpu.performIn(port: 0xfe, map: 0xfd) & 0x01, 0,
+                       "an unread key must survive until the hold expires")
     }
 }

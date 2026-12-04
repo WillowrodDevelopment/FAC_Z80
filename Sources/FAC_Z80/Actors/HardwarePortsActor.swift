@@ -34,6 +34,15 @@ public final class HardwarePorts: @unchecked Sendable {
     public func performIn(lower: UInt8, upper: UInt8 = 0x00)  -> UInt8 {
         let port = (UInt16(upper) << 8) | UInt16(lower)
         lock.lock()
+        if lower == 0xfe {
+            // The machine looked at the keyboard: from here a held key can be
+            // released at the next frame boundary. This is what keeps typing
+            // responsive — a key never has to sit through the full hold once
+            // it has been seen.
+            for id in Array(keyStates.keys) {
+                keyStates[id]?.scanned = true
+            }
+        }
         if let setValue = activeHardwarePorts[port] {
             lock.unlock()
             return setValue
@@ -119,6 +128,8 @@ public final class HardwarePorts: @unchecked Sendable {
         var pressAt: Int?
         /// Frame that queued repeat ends (its release has already arrived).
         var queuedReleaseAt: Int?
+        /// Whether the machine has read the keyboard since this press began.
+        var scanned: Bool = false
     }
 
     private var keyStates: [UInt16: KeyState] = [:]
@@ -141,7 +152,13 @@ public final class HardwarePorts: @unchecked Sendable {
         let id = keyID(lower, bit)
         var state = keyStates[id] ?? KeyState()
         if state.downFrame != nil, let releaseAt = state.releaseAt {
-            state.pressAt = releaseAt + 1
+            // A repeat is already on its way: end the previous hold as soon as
+            // it has been seen for one scan instead of waiting out the full
+            // hold, so retyping a letter stays responsive.
+            let seenOnce = max(frame, (state.downFrame ?? frame) + 1)
+            let clamped = min(releaseAt, seenOnce)
+            state.releaseAt = clamped
+            state.pressAt = clamped + 1
             state.queuedReleaseAt = nil
             keyStates[id] = state
             lock.unlock()
@@ -156,6 +173,7 @@ public final class HardwarePorts: @unchecked Sendable {
         state.releaseAt = nil
         state.pressAt = nil
         state.queuedReleaseAt = nil
+        state.scanned = false
         keyStates[id] = state
         setKeyBit(lower, bit, down: true)
         lock.unlock()
@@ -185,10 +203,12 @@ public final class HardwarePorts: @unchecked Sendable {
             let lower = UInt8(id >> 8)
             let bit = Int(id & 0xFF)
             var releasedThisTick = false
-            if let releaseAt = state.releaseAt, state.downFrame != nil, releaseAt <= frame {
+            if let releaseAt = state.releaseAt, let downFrame = state.downFrame,
+               state.scanned ? frame >= downFrame + 1 : frame >= releaseAt {
                 setKeyBit(lower, bit, down: false)
                 state.downFrame = nil
                 state.releaseAt = nil
+                state.scanned = false
                 releasedThisTick = true
             }
             // The repeat waits for the next frame, so the machine sees an up
@@ -200,6 +220,7 @@ public final class HardwarePorts: @unchecked Sendable {
                 state.pressAt = nil
                 state.releaseAt = state.queuedReleaseAt
                 state.queuedReleaseAt = nil
+                state.scanned = false
             }
             keyStates[id] = state
         }
