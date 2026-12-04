@@ -221,9 +221,12 @@ open class Z80 {
     var runInterup: Bool = false
 
     // **** M0: scanline tracking (additive, no game-timing impact) ****
+    /// The machine this CPU runs in (LIB-02). Weak: the machine owns the CPU.
+    public weak var machine: (any Z80Machine)?
+
     /// T-states per scanline (default: 48K's 224). Machines with a different
-    /// line length override this.
-    open var tStatesPerScanline: Int { 224 }
+    /// line length implement `Machine`.
+    public var tStatesPerScanline: Int { machine?.tStatesPerScanline ?? 224 }
     /// Scanlines per rendered frame, derived from the frame budget.
     public var scanlinesPerFrame: Int { frameTStates / tStatesPerScanline }
     /// Current scanline within the frame (0…scanlinesPerFrame-1).
@@ -232,7 +235,8 @@ open class Z80 {
     }
     /// Hook fired for each scanline boundary crossed by an instruction. Machines
     /// override this for per-line behaviour (ULA fetch, border, Copper).
-    open func scanlineCrossed(line: Int) {
+    public func scanlineCrossed(line: Int) {
+        machine?.scanlineCrossed(line: line)
     }
     var lastScanline = 0
 
@@ -267,9 +271,9 @@ open class Z80 {
     var intServicedThisFrame = false
     /// First frame t-state at which the maskable INT line is asserted
     /// (machine-configurable; default: 48K's pulse at frame start).
-    open var interruptStartTState: Int { 0 }
+    public var interruptStartTState: Int { machine?.interruptStartTState ?? 0 }
     /// Frame t-state just past the end of the maskable INT pulse (default 32).
-    open var interruptEndTState: Int { 32 }
+    public var interruptEndTState: Int { machine?.interruptEndTState ?? 32 }
     /// Whether the maskable INT line is asserted at the current frame position.
     public var intAsserted: Bool {
         externalInterruptAsserted || (tStates >= interruptStartTState && tStates < interruptEndTState)
@@ -441,7 +445,7 @@ open class Z80 {
     ///
     /// Called once per emulated frame; when paused it clears the window so a
     /// resumed machine does not report a stale average.
-    open func fps() async {
+    public func fps() async {
         guard controller.processorSpeed != .paused else {
             frameRateCounter.reset()
             controller.lastSecondValue = 0
@@ -452,8 +456,8 @@ open class Z80 {
         }
     }
     
-    open func display() async {
-        // Override to handle screen writes
+    public func display() async {
+        await machine?.display()
     }
     
     public func haltInterupts() async {
@@ -475,13 +479,13 @@ open class Z80 {
     /// a different frame budget — e.g. the 128K/+2 and +2A/+3 run 70,908
     /// (228 t-states × 311 lines). FAC_ULA's ULATimingProfile is the source of
     /// truth for these numbers when a machine adopts it.
-    open var frameTStates: Int { tStatesPerFrame }
+    public var frameTStates: Int { machine?.frameTStates ?? tStatesPerFrame }
 
     /// Frame budget the ULA/video timing runs on. The CPU frame can be longer
     /// than the video frame when the machine runs an accelerated CPU clock
     /// (e.g. the Next at 28MHz executes 8× the t-states per 50Hz video frame);
     /// contention and ULA sampling must wrap against the video frame.
-    open var videoFrameTStates: Int { frameTStates }
+    public var videoFrameTStates: Int { machine?.videoFrameTStates ?? frameTStates }
 
     /// Synchronously accumulates cycle counts and R refresh for an instruction.
     /// Sets `frameBoundaryHit` when a frame's t-state budget is consumed so the
@@ -591,13 +595,15 @@ open class Z80 {
     /// Called once per frame by the process loop, before any instruction of the
     /// frame executes. Machines override this to snapshot per-frame flags that
     /// would otherwise be read (from `@Observable` state) on every instruction.
-    open func frameWillStart() {
+    public func frameWillStart() {
+        machine?.frameWillStart()
     }
 
     /// Called once after each instruction's cycles are accumulated. Overridable so a
     /// computer can perform per-instruction work (border tracking, tape feeding)
     /// synchronously on the emulation thread. `t` is the instruction's t-state count.
-    open func postInstruction(t: Int) {
+    public func postInstruction(t: Int) {
+        machine?.postInstruction(t: t)
     }
 
     open func mCyclesAndTStates(m: Int, t: Int) async {
@@ -614,27 +620,40 @@ open class Z80 {
     /// `postProcess` and the two hooks in the 6502 core); anything that needs
     /// per-instruction granularity belongs in `postInstruction(t:)`, which is
     /// synchronous and already called from the opcode path.
-    open func preProcess() async {
+    public func preProcess() async {
+        await machine?.preProcess()
     }
 
     /// Called once per frame by the process loop, after the frame's
     /// instructions have executed and been rendered.
-    open func postProcess() async {
-        
+    public func postProcess() async {
+        await machine?.postProcess()
     }
     
-    open func preInPerform() {
-        
+    public func preInPerform() {
+        machine?.preInPerform()
     }
     
-    // Port I/O hooks - overridable so specific computers (e.g. the ZX
-    // Spectrum 128k) can intercept memory paging and sound chip ports.
-    open func writePort(lower: UInt8, upper: UInt8?, value: UInt8) {
+    // Port I/O. The machine gets first refusal (paging, sound chips); a
+    // machine that does not consume the access calls the Direct form.
+    public func writePort(lower: UInt8, upper: UInt8?, value: UInt8) {
+        if let machine {
+            machine.writePort(lower: lower, upper: upper, value: value)
+        } else {
+            writePortDirect(lower: lower, upper: upper, value: value)
+        }
+    }
+
+    public func writePortDirect(lower: UInt8, upper: UInt8?, value: UInt8) {
         recordAccess(.io, address: UInt16(lower))
         hardwarePorts.performOut(lower: lower, upper: upper, value: value)
     }
-    
-    open func readPort(lower: UInt8, upper: UInt8) -> UInt8 {
+
+    public func readPort(lower: UInt8, upper: UInt8) -> UInt8 {
+        machine?.readPort(lower: lower, upper: upper) ?? readPortDirect(lower: lower, upper: upper)
+    }
+
+    public func readPortDirect(lower: UInt8, upper: UInt8) -> UInt8 {
         recordAccess(.io, address: UInt16(lower))
         return hardwarePorts.performIn(lower: lower, upper: upper)
     }
@@ -643,7 +662,8 @@ open class Z80 {
     /// Z80 has no Next registers; a Next machine overrides this to route into
     /// its NextREG file. Declared here (not an extension) so subclasses can
     /// override it.
-    open func nextRegWrite(_ reg: UInt8, value: UInt8) {
+    public func nextRegWrite(_ reg: UInt8, value: UInt8) {
+        machine?.nextRegWrite(reg, value: value)
     }
 
     /// Called before each M1 opcode fetch (in `fetchAndExecute`). A machine
@@ -651,15 +671,16 @@ open class Z80 {
     /// auto-pager and the esxDOS RST 8 dispatcher. Return `true` when the
     /// hook has handled the fetch (it must have set PC/state itself), in
     /// which case no instruction is executed this cycle.
-    open func preFetch(pc: UInt16) -> Bool {
-        false
+    public func preFetch(pc: UInt16) -> Bool {
+        machine?.preFetch(pc: pc) ?? false
     }
 
     /// Called immediately after each M1 opcode fetch (the opcode byte has
     /// been read at `pc`), before the instruction executes. A machine
     /// overrides this for post-fetch state changes — e.g. the divMMC
     /// auto-pager's delayed page-out at the $1FF8-$1FFF off-area.
-    open func postFetch(pc: UInt16) {
+    public func postFetch(pc: UInt16) {
+        machine?.postFetch(pc: pc)
     }
     
 //    open func memory.write(to: UInt16, value: UInt8) async {
@@ -674,7 +695,7 @@ open class Z80 {
     
     /// Restarts the emulation process. Subclasses can override to reset
     /// machine-specific state (e.g. 128k paging) before the CPU restarts.
-    open func reboot() async {
+    public func reboot() async {
         await pause()
         shouldProcess = false
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { // Change `2.0` to the desired number of seconds.
