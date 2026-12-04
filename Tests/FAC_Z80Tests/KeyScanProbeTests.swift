@@ -131,8 +131,7 @@ final class KeyReleaseDeferralTests: XCTestCase {
 
 /// A tap must last long enough for any game polling once per frame to see it,
 /// however unluckily the tap lands relative to the poll.
-final class MinimumKeyHoldTests: XCTestCase {
-    func testShortTapIsHeldForMinimumFrames() {
+final class MinimumKeyHoldTests: XCTestCase {    func testShortTapIsHeldForMinimumFrames() {
         let mem = LoggingMemory()
         let cpu = Z80(memory: mem)
         cpu.refreshHotState()
@@ -167,5 +166,47 @@ final class MinimumKeyHoldTests: XCTestCase {
         cpu.hardwarePorts.applyDeferredReleases(before: cpu.controller.frameCount + 2)
         XCTAssertEqual(cpu.performIn(port: 0xfe, map: 0xfd) & 0x01, 1,
                        "a long hold should release on the next frame, not be extended")
+    }
+}
+
+/// Two taps of the same key close together must stay two taps. The first
+/// release is held so the machine can see it; a press arriving during that
+/// hold must wait behind it rather than cancel it, or typing "look" gives
+/// "lok" and a fire button answers once instead of twice.
+final class RepeatedKeyTapTests: XCTestCase {
+
+    private func row(_ cpu: Z80) -> UInt8 {
+        cpu.performIn(port: 0xfe, map: 0xfd) & 0x01
+    }
+
+    func testSecondTapDuringTheHoldIsStillASecondPress() {
+        let cpu = Z80(memory: LoggingMemory())
+        cpu.refreshHotState()
+
+        // First tap: press and release in the same runloop turn.
+        cpu.updatePort(port: 0xfd, bit: 0, set: true)
+        cpu.updatePort(port: 0xfd, bit: 0, set: false)
+
+        // Second tap two frames later, while the first is still being held.
+        cpu.controller.frameCount += 2
+        cpu.updatePort(port: 0xfd, bit: 0, set: true)
+        cpu.updatePort(port: 0xfd, bit: 0, set: false)
+
+        var samples: [UInt8] = []
+        for _ in 0..<12 {
+            let frame = cpu.controller.frameCount
+            samples.append(row(cpu))
+            cpu.hardwarePorts.applyDeferredReleases(before: frame)
+            cpu.controller.frameCount += 1
+        }
+
+        var downs = 0
+        var wasUp: UInt8 = 1
+        for sample in samples {
+            if sample == 0 && wasUp == 1 { downs += 1 }
+            wasUp = sample
+        }
+        XCTAssertEqual(downs, 2, "two taps were merged into one press: \(samples)")
+        XCTAssertTrue(samples.contains(1), "the key never came up: \(samples)")
     }
 }

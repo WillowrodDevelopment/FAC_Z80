@@ -37,9 +37,7 @@ public extension Z80 {
 
     func updatePort(port: UInt8, bit: Int, set: Bool, minimumFrames: Int = Z80.minimumKeyFrames) {
         if set {
-            hardwarePorts.cancelDeferredRelease(lower: port, bit: bit)
-            hardwarePorts.updatePort(lower: port, bit: bit, set: true)
-            hardwarePorts.noteKeyDown(lower: port, bit: bit, frame: controller.frameCount)
+            hardwarePorts.pressKey(lower: port, bit: bit, frame: controller.frameCount)
         } else {
             hardwarePorts.deferRelease(lower: port, bit: bit, frame: controller.frameCount,
                                        minimumFrames: minimumFrames)

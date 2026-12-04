@@ -102,53 +102,108 @@ public final class HardwarePorts: @unchecked Sendable {
     // A host key press and its release can be delivered to us in the same
     // runloop turn (more likely the faster the emulator runs), leaving the
     // emulated machine no frame in which the key is down — so the ROM's key
-    // scan never sees the tap. Releasing a frame late guarantees at least one
-    // full emulated frame with the key held, which is invisible to a player.
+    // scan never sees the tap. A release is therefore held until the key has
+    // been down for a minimum number of frames.
+    //
+    // A press that arrives while that hold is still running must not cancel
+    // the release: that turns two taps of the same key into one long press,
+    // which is how typing "look" produced "lok". It waits behind the hold
+    // instead, so the machine sees an up edge between the two taps.
 
-    /// Pending releases, stamped with the frame during which they arrived.
-    private var deferredReleases: [(lower: UInt8, bit: Int, frame: Int, earliest: Int)] = []
-    /// Frame at which each key went down, so a release can be held for a
-    /// minimum number of frames.
-    private var keyDownFrames: [UInt16: Int] = [:]
+    private struct KeyState {
+        /// Frame the current press started; nil while the key is up.
+        var downFrame: Int?
+        /// Frame the current press ends.
+        var releaseAt: Int?
+        /// Frame a queued repeat starts.
+        var pressAt: Int?
+        /// Frame that queued repeat ends (its release has already arrived).
+        var queuedReleaseAt: Int?
+    }
 
-    /// Schedules a key release for the next frame boundary. If the same key is
-    /// pressed again first, `cancelDeferredRelease` drops it.
-    func noteKeyDown(lower: UInt8, bit: Int, frame: Int) {
+    private var keyStates: [UInt16: KeyState] = [:]
+
+    private func keyID(_ lower: UInt8, _ bit: Int) -> UInt16 {
+        (UInt16(lower) << 8) | UInt16(bit)
+    }
+
+    private func setKeyBit(_ lower: UInt8, _ bit: Int, down: Bool) {
+        let port: UInt16 = (UInt16(lower) << 8) | 0xFE
+        var value = activeHardwarePorts[port] ?? 0xFF
+        value = down ? value.clear(bit: bit) : value.set(bit: bit)
+        activeHardwarePorts[port] = value
+    }
+
+    /// Applies a host press. A press arriving while the previous tap is still
+    /// being held is queued behind it rather than cancelling its release.
+    func pressKey(lower: UInt8, bit: Int, frame: Int) {
         lock.lock()
-        keyDownFrames[(UInt16(lower) << 8) | UInt16(bit)] = frame
+        let id = keyID(lower, bit)
+        var state = keyStates[id] ?? KeyState()
+        if state.downFrame != nil, let releaseAt = state.releaseAt {
+            state.pressAt = releaseAt + 1
+            state.queuedReleaseAt = nil
+            keyStates[id] = state
+            lock.unlock()
+            return
+        }
+        if state.downFrame == nil, state.pressAt != nil {
+            // A repeat is already waiting; this is a duplicate press.
+            lock.unlock()
+            return
+        }
+        state.downFrame = frame
+        state.releaseAt = nil
+        state.pressAt = nil
+        state.queuedReleaseAt = nil
+        keyStates[id] = state
+        setKeyBit(lower, bit, down: true)
         lock.unlock()
     }
 
     func deferRelease(lower: UInt8, bit: Int, frame: Int, minimumFrames: Int) {
         lock.lock()
-        let down = keyDownFrames[(UInt16(lower) << 8) | UInt16(bit)]
-        let earliest = max(frame, (down ?? frame) + minimumFrames)
-        deferredReleases.removeAll { $0.lower == lower && $0.bit == bit }
-        deferredReleases.append((lower, bit, frame, earliest))
+        let id = keyID(lower, bit)
+        var state = keyStates[id] ?? KeyState()
+        if let pressAt = state.pressAt {
+            // The release belongs to the repeat that has not started yet.
+            state.queuedReleaseAt = pressAt + minimumFrames
+        } else if let downFrame = state.downFrame {
+            state.releaseAt = max(frame, downFrame + minimumFrames)
+        }
+        keyStates[id] = state
         lock.unlock()
     }
 
-    /// Drops a pending release for a key that has just been pressed again.
-    func cancelDeferredRelease(lower: UInt8, bit: Int) {
-        lock.lock()
-        deferredReleases.removeAll { $0.lower == lower && $0.bit == bit }
-        lock.unlock()
-    }
-
-    /// Applies every release that arrived before `frame`. Called once per
-    /// frame, after the frame has executed, so the key was down for at least
-    /// one complete key scan.
+    /// Applies every release and queued repeat that is due by `frame`. Called
+    /// once per frame, after the frame has executed, so a key was down for at
+    /// least one complete key scan.
     func applyDeferredReleases(before frame: Int) {
         lock.lock()
-        // Apply once the frame has advanced past the release request *and*
-        // the key has been down for its minimum number of frames.
-        let ready = deferredReleases.filter { $0.frame < frame && $0.earliest <= frame }
-        deferredReleases.removeAll { $0.frame < frame && $0.earliest <= frame }
-        for release in ready {
-            let port: UInt16 = (UInt16(release.lower) << 8) | 0xFE
-            let value = (activeHardwarePorts[port] ?? 0xFF).set(bit: release.bit)
-            activeHardwarePorts[port] = value
+        for id in Array(keyStates.keys) {
+            guard var state = keyStates[id] else { continue }
+            let lower = UInt8(id >> 8)
+            let bit = Int(id & 0xFF)
+            var releasedThisTick = false
+            if let releaseAt = state.releaseAt, state.downFrame != nil, releaseAt <= frame {
+                setKeyBit(lower, bit, down: false)
+                state.downFrame = nil
+                state.releaseAt = nil
+                releasedThisTick = true
+            }
+            // The repeat waits for the next frame, so the machine sees an up
+            // edge even if several frames elapsed since the release was due.
+            if let pressAt = state.pressAt, state.downFrame == nil,
+               pressAt <= frame, !releasedThisTick {
+                setKeyBit(lower, bit, down: true)
+                state.downFrame = pressAt
+                state.pressAt = nil
+                state.releaseAt = state.queuedReleaseAt
+                state.queuedReleaseAt = nil
+            }
+            keyStates[id] = state
         }
+        keyStates = keyStates.filter { $0.value.downFrame != nil || $0.value.pressAt != nil }
         lock.unlock()
     }
 
