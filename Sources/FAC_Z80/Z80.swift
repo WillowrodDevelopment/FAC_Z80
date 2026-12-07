@@ -20,6 +20,10 @@ open class Z80 {
     public var ramSelected = 0
     public var screenShadow = false
     public var is128k = false
+
+    /// Execution coverage recorder (DIS-04). Nil unless a disassembly session
+    /// has coverage switched on, so the per-instruction cost is one nil check.
+    public var coverage: CoverageMap?
     
     /// The address space this CPU's memory map lives in: flat 64K for the 48K,
     /// 16K pages for the 128K (FAK-40 / LIB-08).
@@ -680,6 +684,9 @@ open class Z80 {
     /// overrides this for post-fetch state changes — e.g. the divMMC
     /// auto-pager's delayed page-out at the $1FF8-$1FFF off-area.
     public func postFetch(pc: UInt16) {
+        if let coverage {
+            coverage.mark(canonicalBankAddress(for: pc))
+        }
         machine?.postFetch(pc: pc)
     }
     
