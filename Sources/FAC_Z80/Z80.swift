@@ -735,6 +735,10 @@ public protocol Z80Control: AnyObject {
 public class Z80Controller: Z80Control {
     public static let shared = Z80Controller()
 
+    /// A controller of its own, for a second CPU (e.g. a headless playthrough
+    /// machine) that must not alter the live one.
+    public init() {}
+
     /// The raw counters are written by the emulation thread every frame. They
     /// are deliberately not observable: publishing them at frame rate made
     /// SwiftUI re-evaluate the header hundreds of times a second (CA-09).

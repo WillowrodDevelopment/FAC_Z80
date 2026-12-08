@@ -183,3 +183,43 @@ extension Z80 {
      //   display()
     }
 }
+
+public struct HeadlessRun: Sendable {
+    public let frames: Int
+    public let stopped: Bool
+}
+
+extension Z80 {
+    /// DIS-06: runs a fixed number of frames without display, render or fps
+    /// work, so a playthrough can fill coverage without touching the visible
+    /// machine. `stop` is polled once per frame; cancellation ends the run.
+    @discardableResult
+    public func processHeadless(frames: Int, stop: (() -> Bool)? = nil) async -> HeadlessRun {
+        var completed = 0
+        for _ in 0..<max(0, frames) {
+            if Task.isCancelled || (stop?() ?? false) {
+                return HeadlessRun(frames: completed, stopped: true)
+            }
+            refreshHotState()
+            pauseRequested = false
+            frameWillStart()
+            await preProcess()
+            var watchdog = 0
+            while !frameBoundaryHit && !pauseRequested {
+                fetchAndExecute()
+                serviceInterrupts()
+                watchdog &+= 1
+                if watchdog == 1024 {
+                    watchdog = 0
+                    if Task.isCancelled {
+                        return HeadlessRun(frames: completed, stopped: true)
+                    }
+                }
+            }
+            frameBoundaryHit = false
+            await postProcess()
+            completed += 1
+        }
+        return HeadlessRun(frames: completed, stopped: false)
+    }
+}
