@@ -18,8 +18,10 @@ extension Z80 {
     func opCodeCBWithPattern() {
         let opPeek = memory.peek(from: PC)
         let info = opcodeTables.cb[Int(opPeek)]
-        currentInstructionPattern = info.accessPattern
-        instructionAccessIndex = 1
+        if hotNeedsAccessPattern {
+            currentInstructionPattern = info.accessPattern
+            instructionAccessIndex = 1
+        }
         let (m, t) = info.execute(self)
         accumulate(m: m, t: t - instructionLastOffset)
     }
@@ -27,8 +29,10 @@ extension Z80 {
     func opCodeEDWithPattern() {
         let opPeek = memory.peek(from: PC)
         let info = opcodeTables.ed[Int(opPeek)]
-        currentInstructionPattern = info.accessPattern
-        instructionAccessIndex = 1
+        if hotNeedsAccessPattern {
+            currentInstructionPattern = info.accessPattern
+            instructionAccessIndex = 1
+        }
         let _ = next() // Consume the ED operand byte (advances PC; pattern step[1] @4)
         let (m, t) = info.execute(self)
         accumulate(m: m, t: t - instructionLastOffset)
@@ -40,8 +44,10 @@ extension Z80 {
             // DDFDCB 4-byte: DD CB d op — PC at CB
             let ddfOpPeek = memory.peek(from: PC &+ 2)
             let ddfInfo = opcodeTables.ddfdcb[Int(ddfOpPeek)]
-            currentInstructionPattern = ddfInfo.accessPattern
-            instructionAccessIndex = 1 // next is CB at 4
+            if hotNeedsAccessPattern {
+                currentInstructionPattern = ddfInfo.accessPattern
+                instructionAccessIndex = 1 // next is CB at 4
+            }
             let _ = next() // CB
             let d = next() // d at 7
             let opCode = next() // op at 10
@@ -53,8 +59,10 @@ extension Z80 {
         }
         let table = index == .IX ? opcodeTables.dd : opcodeTables.fd
         let info = table[Int(opPeek)]
-        currentInstructionPattern = info.accessPattern
-        instructionAccessIndex = 1
+        if hotNeedsAccessPattern {
+            currentInstructionPattern = info.accessPattern
+            instructionAccessIndex = 1
+        }
         let _ = next() // Consume the DD/FD operand byte (pattern step[1] @4)
         let (m, t) = info.execute(self)
         accumulate(m: m, t: t - instructionLastOffset)
@@ -64,8 +72,10 @@ extension Z80 {
         // Called from DDFD table's CB entry — PC at d (CB already consumed as DD operand)
         let opPeek = memory.peek(from: PC &+ 1)
         let info = opcodeTables.ddfdcb[Int(opPeek)]
-        currentInstructionPattern = info.accessPattern
-        instructionAccessIndex = 2 // DD at 0 and CB at 4 already consumed, next is d at 7
+        if hotNeedsAccessPattern {
+            currentInstructionPattern = info.accessPattern
+            instructionAccessIndex = 2 // DD at 0 and CB at 4 already consumed, next is d at 7
+        }
         let d = next()
         let opCode = next()
         let disIndex = displacedIndex(index, displacement: d)
