@@ -51,6 +51,7 @@ final class ZEXTests: XCTestCase {
         var output = ""
         var instructions = 0
         var finished = false
+        let debug = ProcessInfo.processInfo.environment["XCM02_DEBUG"] == "1"
 
         while instructions < limit, !finished {
             if cpu.PC == 0x0005 { // BDOS
@@ -75,6 +76,10 @@ final class ZEXTests: XCTestCase {
             }
             cpu.fetchAndExecute()
             instructions += 1
+        }
+        if debug {
+            print("DEBUG pc=\(String(format: "%04X", cpu.PC)) out=\(output.count)")
+            print("DEBUG out: \(String(output.prefix(300)))")
         }
         return Outcome(output: output, instructions: instructions, finished: finished)
     }
